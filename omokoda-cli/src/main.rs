@@ -790,7 +790,7 @@ fn cmd_sid(action: SidAction) -> Result<()> {
                     println!(
                         "{:<14} {}",
                         "odu:".bold(),
-                        format!(
+                        format_args!(
                             "{}/{}/{}",
                             cert["identity"]["odu_primary"],
                             cert["identity"]["odu_secondary"],
@@ -831,7 +831,7 @@ fn cmd_sid(action: SidAction) -> Result<()> {
         SidAction::Anchor { cert, anchor, out } => {
             let cert_json =
                 std::fs::read_to_string(&cert).with_context(|| format!("reading {cert}"))?;
-            let mut v1: serde_json::Value =
+            let v1: serde_json::Value =
                 serde_json::from_str(&cert_json).with_context(|| format!("{cert} is not JSON"))?;
             let anchor_json =
                 std::fs::read_to_string(&anchor).with_context(|| format!("reading {anchor}"))?;
@@ -904,7 +904,6 @@ fn cmd_sid(action: SidAction) -> Result<()> {
                 sid::emit_md(&v2, &changelog).map_err(anyhow::Error::msg)?,
             )
             .with_context(|| format!("writing {}", mpath.display()))?;
-            v1 = v2.clone();
 
             println!("{}", "SID anchored".bold().cyan());
             println!("{}", "─".repeat(40).dimmed());

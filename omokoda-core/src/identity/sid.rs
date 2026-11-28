@@ -64,8 +64,8 @@ fn without_hash(cert: &Value) -> Value {
 }
 
 /// Python-identical canonical JSON: sorted keys, compact separators, empty
-/// object values pruned bottom-up, and every control char / DEL / code point
-/// >= 0x80 escaped (`ensure_ascii`). A single differing byte makes two
+/// object values pruned bottom-up, and control characters, DEL, and code points
+/// at or above `0x80` escaped (`ensure_ascii`). A single differing byte makes two
 /// conformant implementations disagree about the same certificate.
 pub fn canonical_json(v: &Value) -> Result<String, String> {
     let mut out = String::new();
