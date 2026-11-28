@@ -86,10 +86,7 @@ impl EpistemicState {
         self.beliefs.retain(|_, belief| {
             let age = current_tick.saturating_sub(belief.tick_born);
             // Archive unwitnessed beliefs older than 100 ticks
-            if age > 100 && matches!(belief.source, BeliefSource::Simulation { .. }) {
-                return false;
-            }
-            true
+            !(age > 100 && matches!(belief.source, BeliefSource::Simulation { .. }))
         });
         self.cumulative_delta *= 0.9; // 10% decay per consolidation
     }
