@@ -735,9 +735,9 @@ fn cmd_sid(action: SidAction) -> Result<()> {
             profile_id,
         } => {
             let steward = load_or_new_steward();
-            let receipt = steward.genesis_receipt().context(
-                "no genesis receipt on this steward — run `omokoda birth` first",
-            )?;
+            let receipt = steward
+                .genesis_receipt()
+                .context("no genesis receipt on this steward — run `omokoda birth` first")?;
             // Bind every subsystem that is actually present: the manifest
             // (capabilities + minipae memory + network), the mycelium trace
             // head when supplied, and the runtime profile.
@@ -760,37 +760,56 @@ fn cmd_sid(action: SidAction) -> Result<()> {
 
             match out {
                 Some(dir) => {
-                    std::fs::create_dir_all(&dir)
-                        .with_context(|| format!("creating {dir}"))?;
+                    std::fs::create_dir_all(&dir).with_context(|| format!("creating {dir}"))?;
                     let cpath = std::path::Path::new(&dir).join("cert.json");
                     let mpath = std::path::Path::new(&dir).join("SID.md");
                     std::fs::write(&cpath, serde_json::to_string_pretty(&cert)?)
                         .with_context(|| format!("writing {}", cpath.display()))?;
-                    std::fs::write(&mpath, sid::emit_md(&cert, &changelog).map_err(anyhow::Error::msg)?)
-                        .with_context(|| format!("writing {}", mpath.display()))?;
+                    std::fs::write(
+                        &mpath,
+                        sid::emit_md(&cert, &changelog).map_err(anyhow::Error::msg)?,
+                    )
+                    .with_context(|| format!("writing {}", mpath.display()))?;
                     println!("{}", "SID certificate".bold().cyan());
                     println!("{}", "─".repeat(40).dimmed());
-                    println!("{:<14} {}", "id:".bold(), cert["id"].as_str().unwrap_or("?"));
-                    println!("{:<14} {}", "status:".bold(), cert["status"].as_str().unwrap_or("?"));
-                    println!("{:<14} {}", "hash:".bold(), cert["hash"].as_str().unwrap_or("?"));
-                    println!("{:<14} {}", "odu:".bold(), format!(
-                        "{}/{}/{}",
-                        cert["identity"]["odu_primary"],
-                        cert["identity"]["odu_secondary"],
-                        cert["identity"]["odu_link"]
-                    ));
+                    println!(
+                        "{:<14} {}",
+                        "id:".bold(),
+                        cert["id"].as_str().unwrap_or("?")
+                    );
+                    println!(
+                        "{:<14} {}",
+                        "status:".bold(),
+                        cert["status"].as_str().unwrap_or("?")
+                    );
+                    println!(
+                        "{:<14} {}",
+                        "hash:".bold(),
+                        cert["hash"].as_str().unwrap_or("?")
+                    );
+                    println!(
+                        "{:<14} {}",
+                        "odu:".bold(),
+                        format_args!(
+                            "{}/{}/{}",
+                            cert["identity"]["odu_primary"],
+                            cert["identity"]["odu_secondary"],
+                            cert["identity"]["odu_link"]
+                        )
+                    );
                     println!("wrote {} and {}", cpath.display(), mpath.display());
                 }
                 None => println!("{}", serde_json::to_string_pretty(&cert)?),
             }
         }
         SidAction::Verify { path } => {
-            let raw = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {path}"))?;
+            let raw = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
             let cert: serde_json::Value = if raw.trim_start().starts_with('{') {
                 serde_json::from_str(&raw).with_context(|| format!("{path} is not JSON"))?
             } else {
-                sid::parse_md(&raw).map_err(anyhow::Error::msg).with_context(|| format!("{path} is not SID.md"))?
+                sid::parse_md(&raw)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("{path} is not SID.md"))?
             };
             let problems = sid::verify(&cert);
             if problems.is_empty() {
@@ -803,16 +822,19 @@ fn cmd_sid(action: SidAction) -> Result<()> {
                 for p in &problems {
                     println!("  - {p}");
                 }
-                anyhow::bail!("certificate failed verification ({} problem(s))", problems.len());
+                anyhow::bail!(
+                    "certificate failed verification ({} problem(s))",
+                    problems.len()
+                );
             }
         }
         SidAction::Anchor { cert, anchor, out } => {
-            let cert_json = std::fs::read_to_string(&cert)
-                .with_context(|| format!("reading {cert}"))?;
-            let mut v1: serde_json::Value = serde_json::from_str(&cert_json)
-                .with_context(|| format!("{cert} is not JSON"))?;
-            let anchor_json = std::fs::read_to_string(&anchor)
-                .with_context(|| format!("reading {anchor}"))?;
+            let cert_json =
+                std::fs::read_to_string(&cert).with_context(|| format!("reading {cert}"))?;
+            let v1: serde_json::Value =
+                serde_json::from_str(&cert_json).with_context(|| format!("{cert} is not JSON"))?;
+            let anchor_json =
+                std::fs::read_to_string(&anchor).with_context(|| format!("reading {anchor}"))?;
             let a: serde_json::Value = serde_json::from_str(&anchor_json)
                 .with_context(|| format!("{anchor} is not JSON"))?;
 
@@ -823,8 +845,16 @@ fn cmd_sid(action: SidAction) -> Result<()> {
             if cert_hash.is_empty() || cert_hash != anchor_hash {
                 anyhow::bail!(
                     "anchor is for {} but the certificate is {} — refusing",
-                    if anchor_hash.is_empty() { "an unknown hash" } else { anchor_hash },
-                    if cert_hash.is_empty() { "(no hash)" } else { cert_hash }
+                    if anchor_hash.is_empty() {
+                        "an unknown hash"
+                    } else {
+                        anchor_hash
+                    },
+                    if cert_hash.is_empty() {
+                        "(no hash)"
+                    } else {
+                        cert_hash
+                    }
                 );
             }
             let ots_proof = a
@@ -869,28 +899,52 @@ fn cmd_sid(action: SidAction) -> Result<()> {
             let mpath = std::path::Path::new(&dir).join("SID.md");
             std::fs::write(&cpath, serde_json::to_string_pretty(&v2)?)
                 .with_context(|| format!("writing {}", cpath.display()))?;
-            std::fs::write(&mpath, sid::emit_md(&v2, &changelog).map_err(anyhow::Error::msg)?)
-                .with_context(|| format!("writing {}", mpath.display()))?;
-            v1 = v2.clone();
+            std::fs::write(
+                &mpath,
+                sid::emit_md(&v2, &changelog).map_err(anyhow::Error::msg)?,
+            )
+            .with_context(|| format!("writing {}", mpath.display()))?;
 
             println!("{}", "SID anchored".bold().cyan());
             println!("{}", "─".repeat(40).dimmed());
-            println!("{:<14} {}  (was cast)", "status:".bold(), v2["status"].as_str().unwrap_or("?"));
-            println!("{:<14} v{}  previous_hash {}…", "version:".bold(),
-                v2["version"], &v2["previous_hash"].as_str().unwrap_or("")[..12.min(v2["previous_hash"].as_str().unwrap_or("").len())]);
+            println!(
+                "{:<14} {}  (was cast)",
+                "status:".bold(),
+                v2["status"].as_str().unwrap_or("?")
+            );
+            println!(
+                "{:<14} v{}  previous_hash {}…",
+                "version:".bold(),
+                v2["version"],
+                &v2["previous_hash"].as_str().unwrap_or("")
+                    [..12.min(v2["previous_hash"].as_str().unwrap_or("").len())]
+            );
             println!("{:<14} block {} ({})", "clock:".bold(), block, ots_status);
-            println!("{:<14} e{} c{} p{}", "calendar:".bold(),
-                v2["time"]["calendar"]["epoch"], v2["time"]["calendar"]["cycle"], v2["time"]["calendar"]["phase"]);
+            println!(
+                "{:<14} e{} c{} p{}",
+                "calendar:".bold(),
+                v2["time"]["calendar"]["epoch"],
+                v2["time"]["calendar"]["cycle"],
+                v2["time"]["calendar"]["phase"]
+            );
             println!("wrote {} and {}", cpath.display(), mpath.display());
         }
         SidAction::Canonical { path } => {
-            let raw = std::fs::read_to_string(&path)
-                .with_context(|| format!("reading {path}"))?;
+            let raw = std::fs::read_to_string(&path).with_context(|| format!("reading {path}"))?;
             let cert: serde_json::Value =
                 serde_json::from_str(&raw).with_context(|| format!("{path} is not JSON"))?;
-            println!("{}", sid::canonical_json(&cert).map_err(anyhow::Error::msg)?);
-            println!("hash        {}", sid::sid_hash(&cert).map_err(anyhow::Error::msg)?);
-            println!("acting_hash {}", sid::acting_hash(&cert).map_err(anyhow::Error::msg)?);
+            println!(
+                "{}",
+                sid::canonical_json(&cert).map_err(anyhow::Error::msg)?
+            );
+            println!(
+                "hash        {}",
+                sid::sid_hash(&cert).map_err(anyhow::Error::msg)?
+            );
+            println!(
+                "acting_hash {}",
+                sid::acting_hash(&cert).map_err(anyhow::Error::msg)?
+            );
         }
     }
     Ok(())
