@@ -145,7 +145,8 @@ jobs:
   # ── Elixir / Swarm ──────────────────────────────────────────────────────────
   elixir:
     name: Elixir
-    runs-on: ubuntu-latest
+    # setup-beam publishes OTP 25.3 for 24.04, not the current ubuntu-latest.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1

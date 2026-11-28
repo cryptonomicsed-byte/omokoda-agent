@@ -25,11 +25,11 @@ pub mod x402;
 
 pub use credential_index::{CredentialEntry, CredentialIndex, CredentialKind};
 pub use fork::{derive_fork_entropy, fork_agent, fork_index_hmac_key, ForkResult};
-pub use vault::{CapabilityToken, IdentityVault, SealVault};
 pub use sid::{
     acting_hash, canonical_json, emit_md, from_genesis_receipt, from_genesis_receipt_with,
     parse_md, sid_hash, verify, SidContext, FORMAT as SID_FORMAT,
 };
+pub use vault::{CapabilityToken, IdentityVault, SealVault};
 
 use serde::{Deserialize, Serialize};
 

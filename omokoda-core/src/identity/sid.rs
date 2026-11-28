@@ -93,7 +93,9 @@ fn normalize_numbers(v: &Value) -> Result<Value, String> {
             if n.is_i64() || n.is_u64() {
                 v.clone()
             } else {
-                let f = n.as_f64().ok_or_else(|| format!("unrepresentable number {n}"))?;
+                let f = n
+                    .as_f64()
+                    .ok_or_else(|| format!("unrepresentable number {n}"))?;
                 if f.is_finite() && f.fract() == 0.0 {
                     Value::from(f as i64)
                 } else {
@@ -563,7 +565,11 @@ pub fn anchored_v2(
         }
     }
 
-    let v1_hash = cert.get("hash").and_then(Value::as_str).unwrap_or("").to_string();
+    let v1_hash = cert
+        .get("hash")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let v1_version = cert.get("version").and_then(Value::as_i64).unwrap_or(1);
 
     let mut out = cert.clone();
@@ -673,7 +679,11 @@ pub fn verify(cert: &Value) -> Vec<String> {
     if !STATUSES.contains(&status) {
         e.push("status must be cast|live|suspended|retired".into());
     }
-    if get("born_at").and_then(Value::as_str).unwrap_or("").is_empty() {
+    if get("born_at")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .is_empty()
+    {
         e.push("born_at is required".into());
     }
 
@@ -714,7 +724,12 @@ pub fn verify(cert: &Value) -> Vec<String> {
                 }
                 _ => e.push("identity.calabash id/top/bottom must be integers".into()),
             }
-            if cal.get("vessel").and_then(Value::as_str).unwrap_or("").is_empty() {
+            if cal
+                .get("vessel")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .is_empty()
+            {
                 e.push("identity.calabash.vessel must name one of the 16 Action Vessels".into());
             }
         }
@@ -733,7 +748,9 @@ pub fn verify(cert: &Value) -> Vec<String> {
     match get("acting_hash").and_then(Value::as_str) {
         Some(h) if is_hex64(h) => match acting_hash(cert) {
             Ok(calc) if calc == h => {}
-            Ok(calc) => e.push(format!("acting_hash does not match the acting keys ({calc})")),
+            Ok(calc) => e.push(format!(
+                "acting_hash does not match the acting keys ({calc})"
+            )),
             Err(err) => e.push(format!("acting_hash could not be computed: {err}")),
         },
         _ => e.push("acting_hash must be 64-hex".into()),
@@ -761,7 +778,10 @@ pub fn verify(cert: &Value) -> Vec<String> {
         }
     }
 
-    if let Some(state) = get("lifecycle").and_then(|l| l.get("state")).and_then(Value::as_str) {
+    if let Some(state) = get("lifecycle")
+        .and_then(|l| l.get("state"))
+        .and_then(Value::as_str)
+    {
         if state != status {
             e.push("lifecycle.state must equal status".into());
         }
@@ -775,11 +795,7 @@ pub fn verify(cert: &Value) -> Vec<String> {
     {
         e.push("time.anchored = true requires time.ots_proof".into());
     }
-    if anchored
-        && t.and_then(|x| x.get("ots_status"))
-            .and_then(Value::as_str)
-            != Some("complete")
-    {
+    if anchored && t.and_then(|x| x.get("ots_status")).and_then(Value::as_str) != Some("complete") {
         // A fresh OTS stamp is a commitment to a calendar server, not a Bitcoin
         // attestation. Claiming `anchored` on it is the exact overclaim this
         // format exists to prevent.
@@ -788,7 +804,11 @@ pub fn verify(cert: &Value) -> Vec<String> {
                 .into(),
         );
     }
-    if anchored && t.and_then(|x| x.get("clock_source")).and_then(Value::as_str) != Some("okf") {
+    if anchored
+        && t.and_then(|x| x.get("clock_source"))
+            .and_then(Value::as_str)
+            != Some("okf")
+    {
         // The clock has exactly one owner. An anchored certificate whose clock
         // did not come from the pipeline is claiming time it cannot prove.
         e.push("time.anchored = true requires time.clock_source = \"okf\"".into());
@@ -812,7 +832,9 @@ pub fn verify(cert: &Value) -> Vec<String> {
 }
 
 fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 // ── Markdown ───────────────────────────────────────────────────────────────
@@ -822,7 +844,12 @@ fn is_hex64(s: &str) -> bool {
 pub fn emit_md(cert: &Value, changelog: &[String]) -> Result<String, String> {
     let h = sid_hash(cert)?;
     let ah = acting_hash(cert)?;
-    let s = |k: &str| cert.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let s = |k: &str| {
+        cert.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
     let version = cert.get("version").and_then(Value::as_i64).unwrap_or(0);
 
     let mut fm = vec![
@@ -837,7 +864,9 @@ pub fn emit_md(cert: &Value, changelog: &[String]) -> Result<String, String> {
     } else {
         fm.push(format!(
             "previous_version: {}",
-            cert.get("previous_version").and_then(Value::as_i64).unwrap_or(0)
+            cert.get("previous_version")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
         ));
         fm.push(format!("previous_hash: {}", s("previous_hash")));
     }
@@ -913,7 +942,9 @@ pub fn parse_md(md: &str) -> Result<Value, String> {
             closed = true;
             break;
         }
-        let (k, v) = line.split_once(':').ok_or_else(|| format!("bad frontmatter line: {line}"))?;
+        let (k, v) = line
+            .split_once(':')
+            .ok_or_else(|| format!("bad frontmatter line: {line}"))?;
         let k = k.trim().to_string();
         let v = v.trim();
         let val = match v {
@@ -1012,7 +1043,7 @@ mod tests {
             sigil_hash: "e".repeat(64),
             cloak_commitment: "f".repeat(64),
             born_at: 1_762_822_620_000,
-            koodu_epoch: 3,   // koodu_from_height(975218)
+            koodu_epoch: 3, // koodu_from_height(975218)
             koodu_cycle: 37,
             koodu_phase: 4,
             bitcoin_height: Some(975_218),
@@ -1052,7 +1083,7 @@ mod tests {
         assert_eq!(cert["status"], "cast");
         assert_eq!(cert["time"]["anchored"], false);
         assert_eq!(cert["time"]["clock_source"], "unattested"); // OKF has not spoken
-        assert_eq!(cert["time"]["calendar"]["epoch"], 3);       // Koodu
+        assert_eq!(cert["time"]["calendar"]["epoch"], 3); // Koodu
         assert_eq!(cert["time"]["calendar"]["cycle"], 37);
         assert_eq!(cert["time"]["calendar"]["phase"], 4);
         assert_eq!(cert["identity"]["odu_link"], 4711);
@@ -1066,8 +1097,15 @@ mod tests {
     fn anchoring_mints_v2_and_leaves_acting_hash_untouched() {
         let v1 = from_genesis_receipt(&receipt(), None).unwrap();
         assert_eq!(v1["status"], "cast");
-        let v2 = anchored_v2(&v1, "receipts/x.ots", "complete", 975_400, Some(&"9".repeat(64)), "2026-11-11T02:00:00Z")
-            .expect("anchors");
+        let v2 = anchored_v2(
+            &v1,
+            "receipts/x.ots",
+            "complete",
+            975_400,
+            Some(&"9".repeat(64)),
+            "2026-11-11T02:00:00Z",
+        )
+        .expect("anchors");
         assert_eq!(v2["status"], "live");
         assert_eq!(v2["version"], 2);
         assert_eq!(v2["previous_hash"], v1["hash"]);
@@ -1138,7 +1176,10 @@ mod tests {
         assert_eq!(cert["appendix"]["subsystems"]["clock"], "okf");
         assert_eq!(cert["appendix"]["subsystems"]["calendar"], "koodu");
         // waggle field is keyed by agent id, so it is deterministic
-        assert_eq!(cert["appendix"]["coordination"]["field"], "agent-0123456789abcdef");
+        assert_eq!(
+            cert["appendix"]["coordination"]["field"],
+            "agent-0123456789abcdef"
+        );
         // network bindings ride along
         assert_eq!(cert["appendix"]["network"]["ip_root_event"], "evt-1");
         // Nostr is a binding in its own field, never the identity
@@ -1152,26 +1193,46 @@ mod tests {
             cert["identity"]["odu"]["name"],
             ifascript::get_odu(18).universal_name
         );
-        assert!(!cert["identity"]["odu"]["vessel"].as_str().unwrap().is_empty());
+        assert!(!cert["identity"]["odu"]["vessel"]
+            .as_str()
+            .unwrap()
+            .is_empty());
         // Digital Calabash: the composed Odù resolved from the 16-bit address
         assert_eq!(cert["identity"]["calabash"]["id"], 4711);
         assert_eq!(cert["identity"]["calabash"]["top"], 18);
         assert_eq!(cert["identity"]["calabash"]["bottom"], 103);
-        assert_eq!(cert["identity"]["calabash"]["interpretation_type"], "composed");
-        assert!(!cert["identity"]["calabash"]["vessel"].as_str().unwrap().is_empty());
+        assert_eq!(
+            cert["identity"]["calabash"]["interpretation_type"],
+            "composed"
+        );
+        assert!(!cert["identity"]["calabash"]["vessel"]
+            .as_str()
+            .unwrap()
+            .is_empty());
         // Bipon39's own proofs are first-class under genesis
-        assert_eq!(cert["genesis"]["bipon"]["harmonic_signature"], "c".repeat(64));
-        assert_eq!(cert["genesis"]["bipon"]["derivation_root_id"], "d".repeat(64));
+        assert_eq!(
+            cert["genesis"]["bipon"]["harmonic_signature"],
+            "c".repeat(64)
+        );
+        assert_eq!(
+            cert["genesis"]["bipon"]["derivation_root_id"],
+            "d".repeat(64)
+        );
     }
 
     #[test]
     fn absent_subsystems_are_absent_not_invented() {
         let cert = from_genesis_receipt(&receipt(), None).unwrap();
-        assert!(cert.get("capabilities").is_none(), "no manifest -> no capabilities");
-        assert!(cert["provenance"].get("trace_chain_head").is_none()
-            || cert["provenance"]["trace_chain_head"].is_null());
+        assert!(
+            cert.get("capabilities").is_none(),
+            "no manifest -> no capabilities"
+        );
+        assert!(
+            cert["provenance"].get("trace_chain_head").is_none()
+                || cert["provenance"]["trace_chain_head"].is_null()
+        );
         assert_eq!(cert["memory"]["locator"], Value::Null); // no ip_root_event, no manifest
-        assert_eq!(cert["identity"]["npub"], Value::Null);  // no manifest -> no binding
+        assert_eq!(cert["identity"]["npub"], Value::Null); // no manifest -> no binding
         assert_eq!(cert["appendix"]["ip_layer"]["root_event"], Value::Null);
         assert!(verify(&cert).is_empty());
     }
@@ -1207,7 +1268,10 @@ mod tests {
         let mut cert = from_genesis_receipt(&receipt(), None).unwrap();
         cert["identity"]["name"] = json!("impostor");
         let problems = verify(&cert);
-        assert!(problems.iter().any(|p| p.contains("hash does not match")), "{problems:?}");
+        assert!(
+            problems.iter().any(|p| p.contains("hash does not match")),
+            "{problems:?}"
+        );
     }
 
     #[test]
