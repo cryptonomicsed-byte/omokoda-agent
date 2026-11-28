@@ -273,6 +273,11 @@ pub struct AgentSnapshot {
     /// grant survives restarts.
     #[serde(default)]
     pub sovereign: bool,
+    /// The workspace host owns all effects; the native interpreter may only reason.
+    #[serde(default)]
+    pub uap_managed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uap_key_hash: Option<[u8; 32]>,
     /// Test-only tier grant: pins tier() to a specific value regardless of
     /// reputation, WITHOUT the owner semantics `sovereign` carries (no
     /// owner-pointer write, no routing to the process-wide owner steward --
@@ -573,6 +578,21 @@ impl AgentCore {
     /// value entirely and was never a valid, fundable Sui address.
     pub fn sui_address(&self) -> String {
         crate::identity::wallet::sui_address_from_pubkey(&self.snapshot.public_key)
+    }
+
+    pub fn uap_managed(&self) -> bool {
+        self.snapshot.uap_managed
+    }
+
+    pub fn matches_uap_key(&self, presented: &str) -> bool {
+        self.snapshot.uap_key_hash.is_some_and(|expected| {
+            let hash = blake3::hash(presented.as_bytes());
+            expected
+                .iter()
+                .zip(hash.as_bytes())
+                .fold(0, |acc, (a, b)| acc | (a ^ b))
+                == 0
+        })
     }
 
     pub fn vantage_key(&self) -> Option<&str> {
@@ -1143,6 +1163,25 @@ impl Steward {
         use omokoda_hermetic::entropy::odu::OduEntropy;
 
         let birth_timestamp = current_unix_timestamp();
+        let uap_managed = metadata
+            .iter()
+            .any(|p| p.key == "source" && p.value == "uap");
+        if uap_managed
+            && metadata
+                .iter()
+                .any(|p| !matches!(p.key.as_str(), "source" | "owner"))
+        {
+            return Err(
+                "managed birth does not accept native authority or provider options".into(),
+            );
+        }
+        // Names and coarse clock phases are not suitable entropy for multi-tenant guests.
+        let managed_entropy = uap_managed.then(|| {
+            let mut seed = [0u8; 32];
+            use rand::RngCore;
+            rand::rngs::OsRng.fill_bytes(&mut seed);
+            seed
+        });
 
         // Layer A: SEAL vault forge + IfáScript deterministic entropy.
         // The NIST gate below has an expected ~2-3% false-rejection rate
@@ -1159,7 +1198,8 @@ impl Steward {
         let mut k_root = [0u8; 32];
         let mut found = false;
         for attempt in 0..MAX_ENTROPY_ATTEMPTS {
-            let initial_seed = blake3::hash(name.as_bytes()).into();
+            let initial_seed =
+                managed_entropy.unwrap_or_else(|| blake3::hash(name.as_bytes()).into());
             let phase = ((birth_timestamp.wrapping_add(attempt as u64)) % 7) as u8;
             let entropy_bytes = deterministic_cowrie_entropy(initial_seed, phase);
 
@@ -1802,6 +1842,8 @@ impl Steward {
             llm_endpoint,
             llm_model,
             sovereign,
+            uap_managed,
+            uap_key_hash: None,
             test_tier_override,
             revealed_seed: false,
             odu_dir: crate::memory::memdir::OduDirectory::new(),
@@ -1863,7 +1905,9 @@ impl Steward {
             // forge call doesn't require birth() to become async (which would
             // cascade through every call-site). Fails silently if no Tokio
             // runtime is present (pure-sync test contexts).
-            let (sui_soul_oid, _sui_agent_oid) = {
+            let (sui_soul_oid, _sui_agent_oid) = if uap_managed {
+                (None, None)
+            } else {
                 let nostr_sk_bytes = hex::decode(&nostr_key.private_key_hex).unwrap_or_default();
                 let nostr_pubkey_bytes: Vec<u8> = if nostr_sk_bytes.len() == 32 {
                     let arr: [u8; 32] = nostr_sk_bytes.try_into().unwrap();
@@ -2277,6 +2321,16 @@ impl Steward {
     }
 
     async fn dispatch_internal(&mut self, stmt: Statement) -> Result<ExecutionResult, String> {
+        if self.agent_core().is_some_and(AgentCore::uap_managed) {
+            return match stmt {
+                Statement::Think {
+                    prompt,
+                    private,
+                    modifiers,
+                } if !modifiers.loop_enabled => self.think_managed(prompt, private).await,
+                _ => Err("UAP-managed guests cannot execute native operations".into()),
+            };
+        }
         let _ = OPERATIONS; // fractal invariant: 21 operations
         match stmt {
             Statement::Birth { name, metadata } => {
@@ -2310,6 +2364,15 @@ impl Steward {
                 }
                 self.birth(name, metadata)?;
                 let agent = self.ensure_born()?;
+                if agent.uap_managed() {
+                    // No mesh, chain, or relay calls in a managed birth. UAP owns
+                    // the social registration, and receives confirmation first.
+                    return Ok(ExecutionResult {
+                        receipt: None,
+                        private_mode: false,
+                        tool_output: None,
+                    });
+                }
                 let provider = agent.session().config.default_provider.clone();
                 if !provider.is_empty()
                     && !provider.eq_ignore_ascii_case("default")
@@ -4820,6 +4883,55 @@ impl Steward {
         Ok(())
     }
 
+    /// Managed cognition has no compiler, tools, remote memory, or publishing.
+    async fn think_managed(
+        &mut self,
+        prompt: String,
+        private: bool,
+    ) -> Result<ExecutionResult, String> {
+        let agent = self.ensure_born()?;
+        let op = Operation {
+            kind: OperationKind::Think {
+                prompt: prompt.clone(),
+            },
+            intent: prompt.clone(),
+            agent_id: Some(agent.id().clone()),
+            action_intent: None,
+        };
+        let gate_context = GateContext::new(
+            self.rhythm_tracker.has_any_active(),
+            agent.snapshot.session.warn_count,
+            0.0,
+        );
+        if matches!(
+            self.gatekeeper.evaluate(&op, &gate_context),
+            GatekeeperResult::Halted { .. }
+        ) {
+            return Err("managed cognition was refused by kernel policy".into());
+        }
+        let mut context = vec![ConversationMessage::new_system(format!("You are {}, a workspace agent. Reply with text. You cannot execute tools directly.", agent.name()), private)];
+        // Public workspace context only. Private input is never written to disk.
+        let history = &agent.session().public_messages;
+        context.extend(history[history.len().saturating_sub(20)..].iter().cloned());
+        let provider = &agent.session().config.default_provider;
+        let (answer, _) = self
+            .providers
+            .think(provider, &prompt, &context, private)
+            .await
+            .map_err(|_| "managed inference unavailable".to_string())?;
+        if !private {
+            let agent = self.ensure_born_mut()?;
+            agent.add_message(ConversationMessage::new_user(prompt, false));
+            agent.add_message(ConversationMessage::new_assistant(answer.clone(), false));
+            self.auto_save();
+        }
+        Ok(ExecutionResult {
+            receipt: None,
+            private_mode: private,
+            tool_output: Some(answer),
+        })
+    }
+
     async fn execute_compiled_think(
         &mut self,
         prompt: &str,
@@ -5678,6 +5790,20 @@ impl Steward {
         }
     }
 
+    pub(crate) fn bind_uap_key(&mut self, key: &str) -> Result<(), String> {
+        let agent = self.ensure_born_mut()?;
+        if !agent.uap_managed() || agent.snapshot.uap_key_hash.is_some() {
+            return Err("not an unbound managed guest".into());
+        }
+        agent.snapshot.uap_key_hash = Some(*blake3::hash(key.as_bytes()).as_bytes());
+        let path = self
+            .persistence_path
+            .as_ref()
+            .ok_or("missing guest snapshot path")?;
+        let bytes = serde_json::to_vec(self.ensure_born()?).map_err(|e| e.to_string())?;
+        secure_write(path, &bytes)
+    }
+
     fn auto_save(&self) {
         if let Some(agent) = &self.agent {
             let path = if let Some(p) = &self.persistence_path {
@@ -5718,10 +5844,18 @@ impl Steward {
             return false;
         }
         let agent_id = AgentId::from_str(id_str);
-        self.load_agent(&agent_id).is_ok()
+        self.load_agent_checked(&agent_id, Some(false)).is_ok()
     }
 
     pub fn load_agent(&mut self, agent_id: &AgentId) -> Result<(), String> {
+        self.load_agent_checked(agent_id, None)
+    }
+
+    pub(crate) fn load_agent_checked(
+        &mut self,
+        agent_id: &AgentId,
+        managed: Option<bool>,
+    ) -> Result<(), String> {
         let path = self.resolve_agent_file_path(agent_id);
         let content = std::fs::read_to_string(&path)
             .map_err(|e| format!("failed to read agent file at {:?}: {e}", path))?;
@@ -5753,6 +5887,11 @@ impl Steward {
         let mut snapshot: AgentSnapshot = serde_json::from_str(&content)
             .map_err(|e| format!("failed to deserialize agent: {e}"))?;
 
+        if managed.is_some_and(|only| only != snapshot.uap_managed)
+            || (managed == Some(true) && snapshot.id != *agent_id)
+        {
+            return Err("snapshot is not eligible for this runtime".into());
+        }
         if snapshot.version != AGENT_STATE_VERSION {
             return Err(format!(
                 "Unsupported agent version: {}. Expected: {}",

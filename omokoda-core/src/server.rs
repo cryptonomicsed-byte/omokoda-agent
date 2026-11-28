@@ -16,6 +16,7 @@ use axum::{
     Router,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -202,6 +203,7 @@ pub struct StatusResponse {
 #[derive(Serialize)]
 pub struct HealthResponse {
     pub ok: bool,
+    pub uap_managed_birth: u8,
 }
 
 impl From<ExecutionResult> for ExecutionResponse {
@@ -298,6 +300,34 @@ async fn birth_handler(
             let agent_id = new_steward
                 .agent_core()
                 .map(|a| a.id().as_str().to_string());
+            if let Some(agent) = new_steward.agent_core().filter(|a| a.uap_managed()) {
+                let cert = new_steward
+                    .genesis_receipt()
+                    .ok_or_else(|| "missing genesis receipt".to_string())
+                    .and_then(|receipt| {
+                        crate::identity::sid::from_genesis_receipt(receipt, Some(agent.name()))
+                    });
+                let Ok(cert) = cert else {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": "managed SID projection failed"})),
+                    )
+                        .into_response();
+                };
+                let id = agent.id().as_str().to_string();
+                let key = uuid::Uuid::new_v4().to_string();
+                if new_steward.bind_uap_key(&key).is_err() {
+                    return (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error": "managed credential persistence failed"})),
+                    )
+                        .into_response();
+                }
+                state.os_kernel.on_birth(&id, "uap-guest-birth");
+                let payload = json!({"agent_id": id, "agent_key": key, "managed": true, "sid_document": cert});
+                state.guests.lock().await.insert(id, new_steward);
+                return Json(payload).into_response();
+            }
             // M4: ensure every guest has a non-guessable API key stored in
             // snapshot.vantage_key so dispatch_for_request finds it via vantage_key().
             if new_steward
@@ -500,11 +530,19 @@ struct ResumeRequest {
 /// steward) but never creates anything -- errors if no such agent exists.
 async fn resume_handler(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(req): Json<ResumeRequest>,
 ) -> impl IntoResponse {
+    if !owner_authorized(&headers) || !valid_guest_id(&req.agent_id) {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(json!({"error": "invalid owner resume"})),
+        )
+            .into_response();
+    }
     let mut steward = state.steward.lock().await;
     let agent_id = crate::identity::AgentId::from_str(&req.agent_id);
-    match steward.load_agent(&agent_id) {
+    match steward.load_agent_checked(&agent_id, Some(false)) {
         Ok(()) => {
             let payload = steward.agent_core().map(|a| {
                 serde_json::json!({
@@ -523,6 +561,15 @@ async fn resume_handler(
         )
             .into_response(),
     }
+}
+
+fn valid_guest_id(id: &str) -> bool {
+    id.strip_prefix("agent-").is_some_and(|fingerprint| {
+        fingerprint.len() == 16
+            && fingerprint
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 /// Route a dispatch to either the owner's steward (no `X-Agent-Id` header
@@ -557,6 +604,25 @@ async fn dispatch_for_request(
         }
         Some(id) => {
             let mut guests = state.guests.lock().await;
+            let presented = headers
+                .get("x-agent-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            if !guests.contains_key(&id)
+                && valid_guest_id(&id)
+                && uuid::Uuid::parse_str(presented).is_ok()
+            {
+                let mut candidate = Steward::new();
+                if candidate
+                    .load_agent_checked(&crate::identity::AgentId::from_str(&id), Some(true))
+                    .is_ok()
+                    && candidate
+                        .agent_core()
+                        .is_some_and(|agent| agent.matches_uap_key(presented))
+                {
+                    guests.insert(id.clone(), candidate);
+                }
+            }
             let Some(steward) = guests.get_mut(&id) else {
                 return Err((
                     StatusCode::NOT_FOUND,
@@ -577,7 +643,14 @@ async fn dispatch_for_request(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("");
             // M4: constant-time comparison to prevent timing side-channel
-            let key_ok = {
+            let managed = steward
+                .agent_core()
+                .is_some_and(|agent| agent.uap_managed());
+            let key_ok = if managed {
+                steward
+                    .agent_core()
+                    .is_some_and(|agent| agent.matches_uap_key(presented))
+            } else {
                 let a = presented.as_bytes();
                 let b = expected_key.as_bytes();
                 a.len() == b.len()
@@ -593,13 +666,19 @@ async fn dispatch_for_request(
                 )
                     .into_response());
             }
-            steward.dispatch(stmt).await.map_err(|e| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": e})),
+            if managed
+                && !matches!(&stmt, Statement::Think { modifiers, .. } if !modifiers.loop_enabled)
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": "managed guests cannot execute native operations"})),
                 )
-                    .into_response()
-            })
+                    .into_response());
+            }
+            steward
+                .dispatch(stmt)
+                .await
+                .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response())
         }
     }
 }
@@ -737,7 +816,10 @@ async fn status_handler(
 }
 
 async fn health_handler() -> Json<HealthResponse> {
-    Json(HealthResponse { ok: true })
+    Json(HealthResponse {
+        ok: true,
+        uap_managed_birth: 1,
+    })
 }
 
 async fn kernel_status_handler(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -1882,6 +1964,64 @@ mod multi_agent_tests {
             name: name.to_string(),
             meta: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn managed_guest_sid_and_host_boundary_survive_restore() {
+        let state = fresh_state();
+        // Use the actual birth handler in an isolated test home when running
+        // this test. No registration, provider or external publication at birth.
+        let mut req = birth_req("Managed-Guest");
+        req.meta.push(MetaKv {
+            key: "source".into(),
+            value: "uap".into(),
+        });
+        let response = birth_handler(State(state.clone()), HeaderMap::new(), Json(req))
+            .await
+            .into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 256 * 1024)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["managed"], true);
+        assert!(crate::identity::sid::verify(&result["sid_document"]).is_empty());
+        let id = result["agent_id"].as_str().unwrap();
+        let key = result["agent_key"].as_str().unwrap();
+        assert!(!result["sid_document"].to_string().contains(key));
+        state.guests.lock().await.clear();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-agent-id", id.parse().unwrap());
+        headers.insert("x-agent-key", key.parse().unwrap());
+        let action = Statement::Act {
+            tool: "test-denied".into(),
+            params: "{}".into(),
+            sandbox: true,
+        };
+        let rejected = dispatch_for_request(&state, &headers, action)
+            .await
+            .err()
+            .expect("managed act refused");
+        assert_eq!(rejected.status(), axum::http::StatusCode::FORBIDDEN);
+        let agentic = prompt_to_statement("hello".into(), false, true, None, false);
+        let rejected = dispatch_for_request(&state, &headers, agentic)
+            .await
+            .err()
+            .expect("managed agentic think refused");
+        assert_eq!(rejected.status(), axum::http::StatusCode::FORBIDDEN);
+        let mut guests = state.guests.lock().await;
+        guests
+            .get_mut(id)
+            .unwrap()
+            .set_mock_provider("managed reply".into());
+        drop(guests);
+        let pure_think =
+            prompt_to_statement("Explain the color blue.".into(), false, false, None, false);
+        let answer = dispatch_for_request(&state, &headers, pure_think)
+            .await
+            .ok()
+            .expect("managed text-only think");
+        assert_eq!(answer.tool_output.as_deref(), Some("managed reply"));
     }
 
     #[tokio::test]
